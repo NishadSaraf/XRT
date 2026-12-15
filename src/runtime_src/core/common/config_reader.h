@@ -822,6 +822,17 @@ get_skip_connectivity()
   return value;
 }
 
+// Repeat the most recent device-to-host sync of an NPU kernel's buffer
+// arguments after the command completes.  This works around applications
+// that sync output buffers from device only before starting the run,
+// which leaves stale lines in the cache of a non-coherent host.
+inline bool
+get_post_run_invalidate()
+{
+  static bool value = detail::get_bool_value("Runtime.post_run_invalidate", true);
+  return value;
+}
+
 inline bool
 get_is_enable_prep_target()
 {

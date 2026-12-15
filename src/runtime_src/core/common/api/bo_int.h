@@ -104,6 +104,14 @@ unconfig_bo(const xrt::bo& bo, const xrt_core::hwctx_handle* ctx_handle = nullpt
 xrt::bo
 get_bo_from_impl(const xrt::bo_impl*);
 
+// post_run_sync_from_device() - Invalidate host cache after a run
+//
+// If the application has synced the buffer from device, then sync the
+// full buffer from device again.  Called when a command that uses the
+// buffer as an argument has completed.
+void
+post_run_sync_from_device(const std::shared_ptr<xrt::bo_impl>& bo);
+
 } // bo_int, xrt_core
 
 #endif

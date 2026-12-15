@@ -35,6 +35,7 @@
 #include "core/common/shim/buffer_handle.h"
 #include "core/common/shim/shared_handle.h"
 
+#include <atomic>
 #include <cstdlib>
 #include <map>
 #include <mutex>
@@ -561,6 +562,24 @@ public:
   virtual void*  get_hbuf()      const { return nullptr; }
   virtual bool   is_sub()        const { return false;   }
   virtual bool   is_imported()   const { return false;   }
+
+  // Record that the application synced this buffer from device.  The
+  // mark is kept on the backing allocation so that it is shared by the
+  // allocation and all of its sub-buffers.
+  void
+  mark_synced_from_device()
+  {
+    get_allocation()->m_synced_from_device.store(true, std::memory_order_relaxed);
+  }
+
+  bool
+  is_synced_from_device()
+  {
+    return get_allocation()->m_synced_from_device.load(std::memory_order_relaxed);
+  }
+
+private:
+  std::atomic<bool> m_synced_from_device{false};
 };
 
 // class bo::async_handle_impl - Base class for asynchronous buffer DMA handle
@@ -1607,6 +1626,8 @@ sync(xclBOSyncDirection dir, size_t size, size_t offset)
   return xdp::native::profiling_wrapper_sync("xrt::bo::sync", dir, size,
     [this, dir, size, offset]{
       handle->sync(dir, size, offset);
+      if (dir == XCL_BO_SYNC_BO_FROM_DEVICE)
+        handle->mark_synced_from_device();
     });
 }
 
@@ -1890,6 +1911,13 @@ get_bo_from_impl(const xrt::bo_impl* bo_impl)
 {
   return bo_impl->get_mutable_shared_ptr();
 }
+
+void
+post_run_sync_from_device(const std::shared_ptr<xrt::bo_impl>& bo)
+{
+  if (bo->is_synced_from_device())
+    bo->sync(XCL_BO_SYNC_BO_FROM_DEVICE, bo->get_size(), 0);
+}
   
 
 } // xrt_core::bo_int
@@ -2097,7 +2125,10 @@ xrtBOSync(xrtBufferHandle bhdl, xclBOSyncDirection dir, size_t size, size_t offs
   try {
     return xdp::native::profiling_wrapper_sync(__func__, dir, size,
     [bhdl, dir, size, offset]{
-      get_boh(bhdl)->sync(dir, size, offset);
+      const auto& boh = get_boh(bhdl);
+      boh->sync(dir, size, offset);
+      if (dir == XCL_BO_SYNC_BO_FROM_DEVICE)
+        boh->mark_synced_from_device();
       return 0;
     });
   }

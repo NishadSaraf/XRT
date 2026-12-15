@@ -1195,6 +1195,12 @@ public:
         return;
 
       XRT_DEBUGF("kernel_command::notify() m_uid(%d) m_state(%d)\n", m_uid, s);
+
+      // Must be done before the command is marked done, a waiter may read
+      // output buffers as soon as it observes completion.
+      if (s == ERT_CMD_STATE_COMPLETED)
+        post_run_sync();
+
       complete = m_done = true;
       callbacks = (m_callbacks && !m_callbacks->empty());
     }
@@ -1215,6 +1221,42 @@ public:
     get_exec_bo()->bind_at(index, bh, off, sz);
   }
 
+  // Track buffer argument at index for post_run_sync().  The command
+  // does not participate in ownership of the buffer.
+  void
+  track_post_run_bo(size_t index, const xrt::bo& bo)
+  {
+    if (index >= m_post_run_bos.size())
+      m_post_run_bos.resize(index + 1);
+
+    m_post_run_bos[index] = bo.get_handle();
+  }
+
+  void
+  copy_post_run_bos(const kernel_command& rhs)
+  {
+    m_post_run_bos = rhs.m_post_run_bos;
+  }
+
+  // Sync tracked buffer arguments from device again after completion.
+  // Only buffers the application has synced from device are synced.
+  void
+  post_run_sync() const
+  {
+    for (const auto& wbo : m_post_run_bos) {
+      auto bo = wbo.lock();
+      if (!bo)
+        continue;
+
+      try {
+        xrt_core::bo_int::post_run_sync_from_device(bo);
+      }
+      catch (const std::exception& ex) {
+        xrt_core::send_exception_message(std::string("post run sync failed: ") + ex.what());
+      }
+    }
+  }
+
 private:
   std::shared_ptr<device_type> m_device;
   xrt_core::hw_queue m_hwqueue;  // hwqueue for command submission
@@ -1228,6 +1270,7 @@ private:
   mutable std::condition_variable m_exec_done;
 
   std::unique_ptr<callback_list> m_callbacks;
+  std::vector<std::weak_ptr<xrt::bo_impl>> m_post_run_bos; // see post_run_sync()
 };
 
 // class argument - get argument value from va_arg
@@ -2844,6 +2887,7 @@ public:
     , m_dtrace_control_file(rhs->m_dtrace_control_file)
   {
     XRT_DEBUGF("run_impl::run_impl(%d)\n" , uid);
+    cmd->copy_post_run_bos(*rhs->cmd);
   }
 
   virtual
@@ -2983,6 +3027,8 @@ public:
   {
     get_arg_setter()->set_arg_value(arg, bo);
     cmd->bind_arg_at_index(arg.index(), bo);
+    if (kernel->get_kernel_type() == kernel_type::dpu && xrt_core::config::get_post_run_invalidate())
+      cmd->track_post_run_bo(arg.index(), bo);
 
     if (m_module) {
       if (!cmd->is_done())
@@ -3400,6 +3446,14 @@ public:
   get_ert_packet() const
   {
     return cmd->get_ert_packet();
+  }
+
+  // Run objects executed as part of a runlist complete through the
+  // runlist command, not through this run object's command.
+  void
+  post_run_sync() const
+  {
+    cmd->post_run_sync();
   }
 
   xrt::bo
@@ -4177,6 +4231,9 @@ class runlist_impl
 
       throw_command_error(run, state);
     }
+
+    for (const auto& run : m_runlist)
+      run.get_handle()->post_run_sync();
 
     return std::cv_status::no_timeout;
   }
